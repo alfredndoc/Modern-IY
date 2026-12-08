@@ -1,40 +1,28 @@
 # Modern IY
 
-A modernized, bug-fixed, and glass-styled fork of **Infinite Yield FE (v6.5)**. It keeps every original IY command and plugin API intact while upgrading the UI, fixing long-standing stability bugs, and adopting modern Roblox APIs.
+A modernized, glass-styled edition of **Infinite Yield FE (v6.5)**. It preserves every original command, plugin, and save file while overhauling the interface, responsiveness, and overall stability.
 
 ---
 
-## Why It's Better Than Stock IY
+## Why Use Modern IY?
 
-### 1. Glass UI & Built-in Themes
-* **Frosted Glass Styling:** Adds `UICorner`, rim-lit `UIStroke` gradients, `UIShadow` depth, `BuilderSans` typography (`FontFace`), and hover micro-interactions across the command bar, notifications, tooltips, and popups.
-* **Instant Theme Presets:** Switch between curated palettes (`purple`, `cyan`, `emerald`, `amber`, `red`, `classic`) or toggle translucent glass mode on the fly without breaking custom color saves.
-
-### 2. Modern Roblox APIs & Accessibility
-* **Accessibility Sync:** Automatically listens to `GuiService.ReducedMotionEnabled` and `GuiService.PreferredTransparency`, adjusting animations and glass opacity in real time (plus a manual `;reducedmotion` toggle).
-* **Single-Tween Engine (`uiTween`):** Cancels overlapping tweens on the same UI object so rapid dragging, minimizing, and notifications never jitter or stack.
-* **Executor-Safe Fallbacks:** Uses `cloneref` for services and wraps modern APIs (`UIShadow`, `FontFace`) in `pcall` so older executors/clients never crash.
-
-### 3. Core Bug Fixes & Performance
-* **No Memory Leaks:** Rewrote `notify()` with a single-owner token and cleans up `dragGUI()` global input listeners when windows are destroyed.
-* **No Lost Windows:** Clamps window dragging inside the viewport with a 40px grab margin and fixes `CamViewport()` returning `nil` when no camera is active.
-* **Pattern-Safe Command Prefix:** Escapes Lua pattern characters (like `.`, `%`, `^`) when stripping the command prefix in the command bar.
-* **`DisplayOrder` Fix:** Corrects `MAX_DISPLAY_ORDER` to `int32` max (`2147483647`) instead of overflowing `double` max.
-* **Resilient Asset Loading & Faster Logs:** Downloads UI icons individually (so one failed download doesn't abort the rest) and optimizes chat log scrolling to `O(1)`.
-* **Better Feedback & Mobile UX:** Shows notifications for unknown commands/runtime errors and enlarges the mobile `"IY"` quick-open button to a `44×44` touch target.
+* **Modern Glass UI & Themes:** Replaces the dated flat look with a frosted glass interface, rounded geometry, subtle depth shadows, clean typography, and built-in color themes.
+* **Built-in Accessibility:** Syncs directly with Roblox's **Reduced Motion** and **Preferred Transparency** settings, with manual toggles when you want full control.
+* **Smoother & More Reliable:** Eliminates common stock IY UI quirks—windows stay clamped on-screen, notifications behave cleanly without piling up, special command prefixes don't break, and failed icon downloads won't stall the UI.
+* **Better Performance & Mobile UX:** Faster chat logs, responsive scaling across screen sizes, and a properly sized mobile quick-access button.
+* **100% Drop-In Compatible:** Uses your existing `IY_FE.iy` settings, waypoints, aliases, keybinds, and `.iy` plugins out of the box.
 
 ---
 
-## Added Commands
+## New Commands
 
 | Command | Aliases | Description |
 | :--- | :--- | :--- |
-| `;theme [name]` | `iytheme` | Applies a Glass theme (`purple`, `cyan`, `emerald`, `amber`, `red`, `classic`). |
-| `;glass [true/false]` | `glassui` | Toggles translucent Glass UI mode and drop shadows. |
-| `;reducedmotion [true/false]` | `nomotion` | Disables/enables UI animations (auto-synced with Roblox settings). |
+| `;theme [name]` | `iytheme` | Switch themes (`purple`, `cyan`, `emerald`, `amber`, `red`, `classic`). |
+| `;glass [true/false]` | `glassui` | Toggle the translucent Glass UI style and window shadows. |
+| `;reducedmotion [true/false]` | `nomotion` | Toggle UI animations (automatically follows your Roblox settings). |
 
 ---
 
-## Notes
-* **Compatibility:** Existing `IY_FE.iy` configs, waypoints, keybinds, event binds, and `.iy` plugins work out of the box.
-* **Updates:** As a modified fork, it will not auto-pull future upstream `EdgeIY/infiniteyield` updates unless updated manually (and `;keepiy` will load the upstream script on teleport unless pointed to your hosted source).
+## Note
+Because this is a standalone fork of Infinite Yield v6.5, it won't auto-update from the official repository unless you update it manually (and `;keepiy` will still load the official source on teleport unless pointed to your own link).
