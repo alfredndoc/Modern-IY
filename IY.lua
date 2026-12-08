@@ -376,6 +376,224 @@ text1 = {}
 text2 = {}
 scroll = {}
 
+-- [GLASS-PATCH] Glass theme engine & accessibility hooks ------------------
+-- Definitions only: no GUI object is touched until styleIYGlass() runs after
+-- the windows exist. Everything here is declared before the ;theme / ;glass /
+-- ;reducedmotion commands and before addcmdtext, so they can use it as upvalues.
+local function glassReadReducedMotion()
+	local ok, value = pcall(function() return GuiService.ReducedMotionEnabled end)
+	return ok and value == true
+end
+
+local function glassPreferredAlpha()
+	local ok, value = pcall(function() return GuiService.PreferredTransparency end)
+	return (ok and type(value) == "number") and math.clamp(value, 0, 1) or 1
+end
+
+glassEnabled = true
+currentGlassTheme = "purple"
+local glassAlphaTargets = setmetatable({}, { __mode = "k" }) -- [GuiObject] = base transparency while glass is on
+local glassHosts = setmetatable({}, { __mode = "k" })        -- [window] = true; its own body goes see-through
+local glassBackdrops = setmetatable({}, { __mode = "k" })    -- [backdrop Frame] = its UIGradient
+local glassDrift = setmetatable({}, { __mode = "k" })        -- [UIGradient] = its running drift tween
+
+-- gradA/B/C are the standalone shell's backdrop colours; accent/s1-s3 are IY's tiers
+local GLASS_PALETTES = {
+	purple = {
+		s1 = Color3.fromRGB(23, 20, 34), s2 = Color3.fromRGB(36, 31, 52), s3 = Color3.fromRGB(72, 62, 102),
+		t1 = Color3.fromRGB(243, 240, 252), t2 = Color3.fromRGB(25, 16, 46), sc = Color3.fromRGB(185, 162, 255),
+		gradA = Color3.fromRGB(42, 29, 72), gradB = Color3.fromRGB(22, 18, 36), gradC = Color3.fromRGB(30, 19, 52),
+		accent = Color3.fromRGB(185, 162, 255),
+	},
+	cyan = {
+		s1 = Color3.fromRGB(16, 22, 30), s2 = Color3.fromRGB(26, 36, 48), s3 = Color3.fromRGB(54, 78, 102),
+		t1 = Color3.fromRGB(236, 246, 255), t2 = Color3.fromRGB(8, 28, 38), sc = Color3.fromRGB(110, 224, 255),
+		gradA = Color3.fromRGB(24, 54, 72), gradB = Color3.fromRGB(14, 19, 26), gradC = Color3.fromRGB(18, 38, 54),
+		accent = Color3.fromRGB(110, 224, 255),
+	},
+	emerald = {
+		s1 = Color3.fromRGB(16, 24, 20), s2 = Color3.fromRGB(25, 38, 33), s3 = Color3.fromRGB(54, 82, 70),
+		t1 = Color3.fromRGB(236, 250, 244), t2 = Color3.fromRGB(8, 32, 22), sc = Color3.fromRGB(108, 235, 178),
+		gradA = Color3.fromRGB(24, 58, 46), gradB = Color3.fromRGB(14, 22, 19), gradC = Color3.fromRGB(18, 42, 34),
+		accent = Color3.fromRGB(108, 235, 178),
+	},
+	amber = {
+		s1 = Color3.fromRGB(24, 20, 15), s2 = Color3.fromRGB(38, 31, 23), s3 = Color3.fromRGB(82, 68, 52),
+		t1 = Color3.fromRGB(248, 242, 232), t2 = Color3.fromRGB(36, 22, 4), sc = Color3.fromRGB(245, 180, 84),
+		gradA = Color3.fromRGB(58, 41, 24), gradB = Color3.fromRGB(24, 19, 15), gradC = Color3.fromRGB(40, 28, 18),
+		accent = Color3.fromRGB(245, 180, 84),
+	},
+	red = {
+		s1 = Color3.fromRGB(24, 17, 20), s2 = Color3.fromRGB(38, 27, 31), s3 = Color3.fromRGB(84, 59, 66),
+		t1 = Color3.fromRGB(250, 240, 241), t2 = Color3.fromRGB(42, 10, 14), sc = Color3.fromRGB(255, 138, 143),
+		gradA = Color3.fromRGB(64, 29, 38), gradB = Color3.fromRGB(24, 17, 20), gradC = Color3.fromRGB(44, 22, 30),
+		accent = Color3.fromRGB(255, 138, 143),
+	},
+	classic = {
+		s1 = Color3.fromRGB(36, 36, 37), s2 = Color3.fromRGB(46, 46, 47), s3 = Color3.fromRGB(78, 78, 79),
+		t1 = Color3.new(1, 1, 1), t2 = Color3.new(0, 0, 0), sc = Color3.fromRGB(78, 78, 79),
+		gradA = Color3.fromRGB(46, 46, 47), gradB = Color3.fromRGB(36, 36, 37), gradC = Color3.fromRGB(40, 40, 41),
+		accent = Color3.fromRGB(160, 160, 165),
+	},
+}
+
+local function glassMotionAllowed()
+	return not (reducedMotion or glassReadReducedMotion())
+end
+
+local function glassStopDrift(grad)
+	local tween = glassDrift[grad]
+	if tween then
+		tween:Cancel()
+		glassDrift[grad] = nil
+	end
+end
+
+-- Slow back-and-forth drift of each backdrop gradient, as in the standalone shell.
+-- Runs only while glass is on and motion is allowed.
+local function glassApplyMotion()
+	for backdrop, grad in pairs(glassBackdrops) do
+		glassStopDrift(grad)
+		if glassEnabled and backdrop.Parent and glassMotionAllowed() then
+			grad.Offset = Vector2.new(-0.12, 0)
+			local tween = TweenService:Create(grad,
+				TweenInfo.new(7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+				{ Offset = Vector2.new(0.12, 0) })
+			glassDrift[grad] = tween
+			tween:Play()
+		end
+	end
+end
+
+-- follow Roblox's reduced-motion setting when it changes; at startup it can only turn motion off
+pcall(function()
+	GuiService:GetPropertyChangedSignal("ReducedMotionEnabled"):Connect(function()
+		reducedMotion = glassReadReducedMotion()
+		glassApplyMotion()
+	end)
+end)
+if glassReadReducedMotion() then reducedMotion = true end
+
+local function glassAddShadow(gui)
+	pcall(function()
+		if not gui:FindFirstChildOfClass("UIShadow") then
+			local shadow = Instance.new("UIShadow")
+			shadow.BlurRadius = UDim.new(0, 28)
+			shadow.Offset = UDim2.fromOffset(0, 8)
+			shadow.Transparency = 0.5
+			shadow.Color = Color3.fromRGB(10, 3, 24)
+			shadow.Parent = gui
+		end
+	end)
+end
+
+-- Corner, hairline rim and optional shadow. Transparency is handled by glassRefreshMode().
+local function applyGlassSurface(gui, radius, baseAlpha, withShadow)
+	if not gui or not gui:IsA("GuiObject") then return end
+	if not gui:FindFirstChildOfClass("UICorner") then
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, radius or 10)
+		corner.Parent = gui
+	end
+	if not gui:FindFirstChild("GlassRim") then
+		local rim = Instance.new("UIStroke")
+		rim.Name = "GlassRim"
+		rim.Color = Color3.new(1, 1, 1)
+		rim.Thickness = 1
+		rim.Transparency = 0.84
+		rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		local sheen = Instance.new("UIGradient")
+		sheen.Rotation = 90
+		sheen.Transparency = NumberSequence.new(0, 0.75)
+		sheen.Parent = rim
+		rim.Parent = gui
+	end
+	if baseAlpha then
+		glassAlphaTargets[gui] = baseAlpha
+	end
+	if withShadow then
+		glassAddShadow(gui)
+	end
+end
+
+-- Shell-style gradient layer: a white Frame inset 1px inside the window, so the window's
+-- own accent edge stroke stays visible, with ZIndex 1 so it sits behind the content.
+local function glassEnsureBackdrop(host, pal)
+	local backdrop = host:FindFirstChild("GlassBackdrop")
+	if not backdrop then
+		backdrop = Instance.new("Frame")
+		backdrop.Name = "GlassBackdrop"
+		backdrop.BackgroundColor3 = Color3.new(1, 1, 1)
+		backdrop.BorderSizePixel = 0
+		backdrop.Active = false
+		backdrop.ZIndex = 1
+		backdrop.Position = UDim2.fromOffset(1, 1)
+		backdrop.Size = UDim2.new(1, -2, 1, -2)
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 11)
+		corner.Parent = backdrop
+		local grad = Instance.new("UIGradient")
+		grad.Rotation = 35
+		grad.Parent = backdrop
+		glassAlphaTargets[backdrop] = 0.1
+		glassAddShadow(backdrop)
+		backdrop.Parent = host
+	end
+	local grad = backdrop:FindFirstChildOfClass("UIGradient")
+	grad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, pal.gradA),
+		ColorSequenceKeypoint.new(0.55, pal.gradB),
+		ColorSequenceKeypoint.new(1, pal.gradC),
+	})
+	glassBackdrops[backdrop] = grad
+	return backdrop
+end
+
+local function upgradeFont(obj, weight)
+	pcall(function()
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+			obj.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", weight or Enum.FontWeight.Medium, Enum.FontStyle.Normal)
+		end
+	end)
+end
+
+-- Single place that turns glass on/off: window bodies, backdrops, panel alpha, rims and shadows.
+local function glassRefreshMode()
+	local mul = glassPreferredAlpha()
+	for host in pairs(glassHosts) do
+		if host.Parent then
+			host.BackgroundTransparency = glassEnabled and 1 or 0
+			local rim = host:FindFirstChild("GlassRim")
+			if rim then rim.Enabled = glassEnabled end
+		end
+	end
+	for gui, base in pairs(glassAlphaTargets) do
+		if gui and gui.Parent then
+			gui.BackgroundTransparency = glassEnabled and math.clamp(base * mul, 0, 1) or 0
+			if glassBackdrops[gui] then gui.Visible = glassEnabled end
+			local rim = gui:FindFirstChild("GlassRim")
+			if rim then rim.Enabled = glassEnabled end
+			local shadow = gui:FindFirstChildOfClass("UIShadow")
+			if shadow then pcall(function() shadow.Enabled = glassEnabled end) end
+		end
+	end
+end
+
+-- Hover feedback for one command row. Uses uiTween so it never stacks with other tweens.
+local function glassStyleCmdButton(btn)
+	if not btn or not btn:IsA("TextButton") or btn:GetAttribute("GlassHover") then return end
+	btn:SetAttribute("GlassHover", true)
+	btn.MouseEnter:Connect(function()
+		if glassEnabled then
+			local pal = GLASS_PALETTES[currentGlassTheme] or GLASS_PALETTES.purple
+			uiTween(btn, 0.12, { BackgroundTransparency = 0.72, BackgroundColor3 = pal.accent })
+		end
+	end)
+	btn.MouseLeave:Connect(function()
+		uiTween(btn, 0.12, { BackgroundTransparency = 1 })
+	end)
+end
+
 ScaledHolder.Name = randomString()
 ScaledHolder.Size = UDim2.fromScale(1, 1)
 ScaledHolder.BackgroundTransparency = 1
@@ -3043,7 +3261,9 @@ defaultsettings = {
 	currentText1 = {currentText1.R,currentText1.G,currentText1.B};
 	currentText2 = {currentText2.R,currentText2.G,currentText2.B};
 	currentScroll = {currentScroll.R,currentScroll.G,currentScroll.B};
-	eventBinds = eventEditor.SaveData()
+	eventBinds = eventEditor.SaveData();
+	glassTheme = "purple";
+	glassEnabled = true;
 }
 
 defaults = HttpService:JSONEncode(defaultsettings)
@@ -3061,6 +3281,8 @@ useFactorySettings = function()
 	binds = {}
 	WayPoints = {}
 	PluginsTable = {}
+	currentGlassTheme = "purple"
+	glassEnabled = true
 end
 
 function createPopup(title, text)
@@ -3179,6 +3401,8 @@ function saves()
 					if vtype(json.currentText2, "table") then currentText2 = Color3.new(json.currentText2[1],json.currentText2[2],json.currentText2[3]) end
 					if vtype(json.currentScroll, "table") then currentScroll = Color3.new(json.currentScroll[1],json.currentScroll[2],json.currentScroll[3]) end
 					if vtype(json.eventBinds, "string") then loadedEventData = json.eventBinds end
+					if vtype(json.glassTheme, "string") and GLASS_PALETTES[json.glassTheme] then currentGlassTheme = json.glassTheme else currentGlassTheme = "purple" end
+					if vtype(json.glassEnabled, "boolean") then glassEnabled = json.glassEnabled else glassEnabled = true end
 				end)
 				if not success then
 					jsonAttempts = jsonAttempts + 1
@@ -3247,7 +3471,9 @@ function updatesaves()
 			currentText1 = {currentText1.R,currentText1.G,currentText1.B};
 			currentText2 = {currentText2.R,currentText2.G,currentText2.B};
 			currentScroll = {currentScroll.R,currentScroll.G,currentScroll.B};
-			eventBinds = eventEditor.SaveData()
+			eventBinds = eventEditor.SaveData();
+			glassTheme = currentGlassTheme;
+			glassEnabled = glassEnabled;
 		}
 		writefileCooldown("IY_FE.iy", HttpService:JSONEncode(update))
 	end
@@ -4577,6 +4803,9 @@ end
 CMDs = {}
 CMDs[#CMDs + 1] = {NAME = 'discord / support / help', DESC = 'Invite to the Infinite Yield Discord server.'}
 CMDs[#CMDs + 1] = {NAME = 'guiscale [number]', DESC = 'Changes the size of the GUI. [number] accepts decimals and whole numbers. Min is 0.4 and Max is 2'}
+CMDs[#CMDs + 1] = {NAME = 'theme [purple/cyan/emerald/amber/red/classic]', DESC = 'Applies a built-in Glass UI color theme'}
+CMDs[#CMDs + 1] = {NAME = 'glass [true/false]', DESC = 'Toggles translucent Glass UI mode'}
+CMDs[#CMDs + 1] = {NAME = 'reducedmotion [true/false]', DESC = 'Turns IY animations off or back on (also follows Roblox reduced motion at startup)'}
 CMDs[#CMDs + 1] = {NAME = 'console', DESC = 'Opens the Roblox console'}
 CMDs[#CMDs + 1] = {NAME = 'oldconsole', DESC = 'Loads an old-themed Roblox console'}
 CMDs[#CMDs + 1] = {NAME = 'explorer / dex', DESC = 'Opens Dex++ by Chillz'}
@@ -5356,7 +5585,26 @@ end
 -- [UI-PATCH] accessibility toggle (also honours Roblox's own reduced-motion setting at startup)
 addcmd("reducedmotion", {"nomotion"}, function(args, speaker)
 	reducedMotion = parseBoolean(args[1], not reducedMotion)
+	glassApplyMotion()
 	return "Reduced motion " .. (reducedMotion and "enabled" or "disabled")
+end)
+
+-- [GLASS-PATCH] commands ---------------------------------------------------
+addcmd("theme", {"iytheme"}, function(args, speaker)
+	local name = args[1] and args[1]:lower()
+	if not name or not GLASS_PALETTES[name] then
+		return "Themes: purple, cyan, emerald, amber, red, classic"
+	end
+	applyIYTheme(name)
+	return "Applied theme: " .. name
+end)
+
+addcmd("glass", {"glassui"}, function(args, speaker)
+	glassEnabled = parseBoolean(args[1], not glassEnabled)
+	glassRefreshMode()
+	glassApplyMotion()
+	updatesaves()
+	return "Glass UI " .. (glassEnabled and "enabled" or "disabled")
 end)
 
 function removecmd(cmd)
@@ -5410,6 +5658,7 @@ function addcmdtext(text,name,desc)
 	newcmd.Text = text
 	newcmd.Name = 'PLUGIN_'..name
 	table.insert(text1,newcmd)
+	glassStyleCmdButton(newcmd)
 	if desc and desc ~= '' then
 		newcmd:SetAttribute("Title", tooltipText)
 		newcmd:SetAttribute("Desc", tooltipDesc)
@@ -13968,6 +14217,87 @@ updateColors(currentShade3,shade3)
 updateColors(currentText1,text1)
 updateColors(currentText2,text2)
 updateColors(currentScroll,scroll)
+
+-- [GLASS-PATCH] Apply glass styling to the IY windows ----------------------
+local function styleIYGlass(pal)
+	pal = pal or GLASS_PALETTES[currentGlassTheme] or GLASS_PALETTES.purple
+
+	-- main window and notifications: see-through body with the shell's gradient backdrop
+	for _, host in ipairs({ Holder, Notification }) do
+		glassHosts[host] = true
+		applyGlassSurface(host, 12, nil, false)
+		glassEnsureBackdrop(host, pal)
+		local rim = host:FindFirstChild("GlassRim")
+		if rim then
+			rim.Transparency = 0.48
+			local grad = rim:FindFirstChildOfClass("UIGradient")
+			if grad then
+				grad.Rotation = 45
+				grad.Transparency = NumberSequence.new(0)
+				grad.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, pal.accent),
+					ColorSequenceKeypoint.new(0.5, pal.s3),
+					ColorSequenceKeypoint.new(1, pal.accent),
+				})
+			end
+		end
+	end
+
+	applyGlassSurface(Dark, 10, 0.35, false)
+	applyGlassSurface(Settings, 10, 0.25, false)
+	applyGlassSurface(Tooltip, 10, 0.16, true)
+	applyGlassSurface(background_2, 10, 0.16, true) -- KeybindEditor panel
+	applyGlassSurface(background_3, 10, 0.16, true) -- PluginEditor panel
+	applyGlassSurface(background_4, 10, 0.16, true) -- ToPartFrame panel
+	applyGlassSurface(background, 10, 0.16, true)   -- chat logs panel
+
+	for _, bar in ipairs({ Title, Title_2, Title_3, shadow, shadow_2, shadow_3, shadow_4 }) do
+		applyGlassSurface(bar, 8, 0.25, false)
+		upgradeFont(bar, Enum.FontWeight.Bold)
+	end
+
+	-- ViewportTextBox moves the TextBox into a wrapper Frame; glass goes on the wrapper, the input stays clear
+	local cmdbarWrap = Cmdbar.Parent
+	if cmdbarWrap ~= Holder and cmdbarWrap:IsA("Frame") then
+		applyGlassSurface(cmdbarWrap, 7, 0.32, false)
+	end
+	upgradeFont(Cmdbar, Enum.FontWeight.Medium)
+
+	-- command rows: built-in rows are named "CMD", plugin rows "PLUGIN_*"
+	for _, child in ipairs(CMDsF:GetChildren()) do
+		if child:IsA("TextButton") and (child.Name == "CMD" or child.Name:sub(1, 7) == "PLUGIN_") then
+			upgradeFont(child, Enum.FontWeight.Regular)
+			glassStyleCmdButton(child)
+		end
+	end
+
+	glassRefreshMode()
+	glassApplyMotion()
+end
+
+function applyIYTheme(name)
+	local key = tostring(name):lower()
+	local pal = GLASS_PALETTES[key]
+	if not pal then return false end
+	currentGlassTheme = key
+	updateColors(pal.s1, shade1)
+	updateColors(pal.s2, shade2)
+	updateColors(pal.s3, shade3)
+	updateColors(pal.t1, text1)
+	updateColors(pal.t2, text2)
+	updateColors(pal.sc, scroll)
+	styleIYGlass(pal)
+	updatesaves()
+	return true
+end
+
+pcall(function()
+	GuiService:GetPropertyChangedSignal("PreferredTransparency"):Connect(glassRefreshMode)
+end)
+
+-- Startup: shade colours were restored just above, so only the glass look is applied here.
+-- A saved ;colors choice therefore survives a restart, and the saved theme supplies the accent.
+styleIYGlass()
 
 if PluginsTable ~= nil or PluginsTable ~= {} then
 	FindPlugins(PluginsTable)
